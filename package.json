@@ -60,7 +60,7 @@
   },
   "devDependencies": {
     "@indiekit/frontend": "^1.0.0-beta.25",
-    "mongodb-memory-server": "^11.2.0",
+    "mongodb-memory-server": "^12.0.0",
     "supertest": "^7.2.2"
   },
   "peerDependencies": {
