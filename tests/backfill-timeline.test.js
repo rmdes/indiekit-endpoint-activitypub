@@ -1,7 +1,7 @@
 /**
  * backfill-timeline copies the owner's Micropub posts into ap_timeline.
  *
- * It runs inside the startup gate — after the Stage 2 migrations — so rows it
+ * It starts with the background workers — after the Stage 2 migrations — so rows it
  * inserts never get the migration's receivedAt/readAt backfill until the next
  * restart. Without receivedAt they sort after every other item and fall outside
  * cursor keysets. It must stamp the fields itself, the way the syndicator's

@@ -1,6 +1,6 @@
 {
   "name": "@rmdes/indiekit-endpoint-activitypub",
-  "version": "4.1.0-beta.8",
+  "version": "4.1.0-beta.9",
   "description": "ActivityPub federation endpoint for Indiekit via Fedify. Adds full fediverse support: actor, inbox, outbox, followers, following, syndication, and Mastodon migration.",
   "keywords": [
     "indiekit",
@@ -47,7 +47,6 @@
     "@fedify/vocab": "2.4.7",
     "@indiekit/endpoint-micropub": "^1.0.0-beta.25",
     "@js-temporal/polyfill": "^0.5.0",
-    "@rmdes/indiekit-startup-gate": "^1.0.0",
     "express": "^5.0.0",
     "express-rate-limit": "^8.0.0",
     "ioredis": "^5.9.3",
