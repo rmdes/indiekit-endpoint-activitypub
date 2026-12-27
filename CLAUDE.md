@@ -697,14 +697,12 @@ On restart, `refollow:pending` entries are reset to `import` to prevent stale cl
 }
 ```
 
-## Startup Gate
+## Background work at startup
 
-This plugin uses `@rmdes/indiekit-startup-gate` to defer background tasks until the host signals readiness (after Eleventy build completes). This prevents resource contention during the build.
+Everything starts in `init()`; `@rmdes/indiekit-startup-gate` is deprecated and no longer used.
 
-**Deferred:** `startBatchRefollow()`, `scheduleCleanup()`, `loadBlockedServersToRedis()`, `scheduleKeyRefresh()`, timeline backfill, `startInboxProcessor()`
-**Immediate:** Routes, federation context, inbox HTTP handlers, `runSeparateMentionsMigration()`, `runSingleLaneMigrations()` (bounded, indexed; the feed depends on it)
-
-See workspace CLAUDE.md for the full startup-gate pattern. Any new background tasks added to this plugin MUST be wrapped in `waitForReady()`. Inbox routes MUST remain immediate — they receive inbound federation traffic regardless of build state.
+**Background workers:** `startBatchRefollow()`, `scheduleCleanup()`, `loadBlockedServersToRedis()`, `scheduleKeyRefresh()`, timeline backfill, `startInboxProcessor()`
+**Before them:** Routes, federation context, inbox HTTP handlers, `runSeparateMentionsMigration()`, `runSingleLaneMigrations()` (bounded, indexed; the feed depends on it)
 
 ## Publishing Workflow
 

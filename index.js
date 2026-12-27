@@ -1,5 +1,4 @@
 import express from "express";
-import { waitForReady } from "@rmdes/indiekit-startup-gate";
 import { ACTIVITYPUB_BLOCKS } from "./lib/blocks.js";
 import { resolveOptions } from "./lib/defaults.js";
 import { buildNavigationItems } from "./lib/navigation.js";
@@ -367,7 +366,7 @@ export default class ActivityPubEndpoint {
     // explain() an index over zero rows and prove nothing; switching the sort
     // before verifying risks a collection scan on the production timeline.
     //
-    // Runs immediately rather than behind the startup gate: lib/core/timeline.js
+    // Runs before the background workers below: lib/core/timeline.js
     // sorts on `receivedAt`, so serving a request before the backfill lands
     // would return an arbitrary order. This is a bounded, indexed pass over
     // ap_timeline, not open-ended background work.
@@ -425,7 +424,7 @@ export default class ActivityPubEndpoint {
         console.error("[ActivityPub] Token expiry repair failed:", error.message);
       });
 
-    // Defer background workers until host is ready
+    // Background workers
     const refollowOptions = {
       federation: this._federation,
       collections: this._collections,
@@ -435,69 +434,64 @@ export default class ActivityPubEndpoint {
     const keyRefreshHandle = this.options.actor.handle;
     const keyRefreshFederation = this._federation;
     const keyRefreshPubUrl = this._publicationUrl;
-    this._stopGate = waitForReady(
-      () => {
-        // Start batch re-follow processor
-        startBatchRefollow(refollowOptions).catch((error) => {
-          console.error("[ActivityPub] Batch refollow start failed:", error.message);
-        });
+    // Start batch re-follow processor
+    startBatchRefollow(refollowOptions).catch((error) => {
+      console.error("[ActivityPub] Batch refollow start failed:", error.message);
+    });
 
-        // Schedule timeline retention cleanup (runs on startup + every 24h)
-        if (this.options.timelineRetention > 0) {
-          scheduleCleanup(this._collections, this.options.timelineRetention);
+    // Schedule timeline retention cleanup (runs on startup + every 24h)
+    if (this.options.timelineRetention > 0) {
+      scheduleCleanup(this._collections, this.options.timelineRetention);
+    }
+
+    // Load server blocks into Redis for fast inbox checks
+    loadBlockedServersToRedis(this._collections).catch((error) => {
+      console.warn("[ActivityPub] Failed to load blocked servers to Redis:", error.message);
+    });
+
+    // Schedule proactive key refresh for stale follower keys (runs on startup + every 24h)
+    scheduleKeyRefresh(
+      this._collections,
+      () => keyRefreshFederation?.createContext(new URL(keyRefreshPubUrl), {
+        handle: keyRefreshHandle,
+        publicationUrl: keyRefreshPubUrl,
+      }),
+      keyRefreshHandle,
+    );
+
+    // Backfill ap_timeline from posts collection (idempotent, runs on every startup)
+    import("./lib/mastodon/backfill-timeline.js").then(({ backfillTimeline }) => {
+      backfillTimeline(this._collections).then(({ total, inserted, skipped }) => {
+        if (inserted > 0) {
+          console.log(`[Mastodon API] Timeline backfill: ${inserted} posts added (${skipped} already existed, ${total} total)`);
         }
+      }).catch((error) => {
+        console.warn("[Mastodon API] Timeline backfill failed:", error.message);
+      });
+    });
 
-        // Load server blocks into Redis for fast inbox checks
-        loadBlockedServersToRedis(this._collections).catch((error) => {
-          console.warn("[ActivityPub] Failed to load blocked servers to Redis:", error.message);
-        });
+    // Backfill deliverable addresses for followers stored with no inbox
+    // (legacy wrong-accessor bug). Bounded to the both-empty set, so it's a
+    // handful of remote lookups and a no-op once repaired.
+    import("./lib/migrations/backfill-follower-inbox.js").then(({ backfillFollowerInbox }) => {
+      backfillFollowerInbox(refollowOptions).then((result) => {
+        if (result.updated > 0) {
+          console.log(`[ActivityPub] Follower inbox backfill: repaired ${result.updated}/${result.attempted} undeliverable followers`);
+        }
+      }).catch((error) => {
+        console.warn("[ActivityPub] Follower inbox backfill failed:", error.message);
+      });
+    });
 
-        // Schedule proactive key refresh for stale follower keys (runs on startup + every 24h)
-        scheduleKeyRefresh(
-          this._collections,
-          () => keyRefreshFederation?.createContext(new URL(keyRefreshPubUrl), {
-            handle: keyRefreshHandle,
-            publicationUrl: keyRefreshPubUrl,
-          }),
-          keyRefreshHandle,
-        );
-
-        // Backfill ap_timeline from posts collection (idempotent, runs on every startup)
-        import("./lib/mastodon/backfill-timeline.js").then(({ backfillTimeline }) => {
-          backfillTimeline(this._collections).then(({ total, inserted, skipped }) => {
-            if (inserted > 0) {
-              console.log(`[Mastodon API] Timeline backfill: ${inserted} posts added (${skipped} already existed, ${total} total)`);
-            }
-          }).catch((error) => {
-            console.warn("[Mastodon API] Timeline backfill failed:", error.message);
-          });
-        });
-
-        // Backfill deliverable addresses for followers stored with no inbox
-        // (legacy wrong-accessor bug). Bounded to the both-empty set, so it's a
-        // handful of remote lookups and a no-op once repaired.
-        import("./lib/migrations/backfill-follower-inbox.js").then(({ backfillFollowerInbox }) => {
-          backfillFollowerInbox(refollowOptions).then((result) => {
-            if (result.updated > 0) {
-              console.log(`[ActivityPub] Follower inbox backfill: repaired ${result.updated}/${result.attempted} undeliverable followers`);
-            }
-          }).catch((error) => {
-            console.warn("[ActivityPub] Follower inbox backfill failed:", error.message);
-          });
-        });
-
-        // Start async inbox queue processor (processes one item every 3s)
-        console.info("[ActivityPub] Init: starting inbox queue processor");
-        this._inboxProcessorInterval = startInboxProcessor(
-          this._collections,
-          () => this._federation?.createContext(new URL(this._publicationUrl), {
-            handle: this.options.actor.handle,
-            publicationUrl: this._publicationUrl,
-          }),
-          this.options.actor.handle,
-        );
-      },
-      { label: "ActivityPub" },
+    // Start async inbox queue processor (processes one item every 3s)
+    console.info("[ActivityPub] Init: starting inbox queue processor");
+    this._inboxProcessorInterval = startInboxProcessor(
+      this._collections,
+      () => this._federation?.createContext(new URL(this._publicationUrl), {
+        handle: this.options.actor.handle,
+        publicationUrl: this._publicationUrl,
+      }),
+      this.options.actor.handle,
     );
   }
 
@@ -533,7 +527,6 @@ export default class ActivityPubEndpoint {
   }
 
   destroy() {
-    this._stopGate?.();
     if (this._inboxProcessorInterval) {
       clearInterval(this._inboxProcessorInterval);
     }
