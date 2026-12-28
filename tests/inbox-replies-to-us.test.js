@@ -58,7 +58,9 @@ function collections() {
   return { ...mongo.collections, _publicationUrl: PUB };
 }
 
-function createActivity({ id, inReplyTo, mentionUs = false }) {
+const PUBLIC = "https://www.w3.org/ns/activitystreams#Public";
+
+function createActivity({ id, inReplyTo, mentionUs = false, to = [PUBLIC], cc = [OUR_ACTOR] }) {
   const note = {
     type: "Note",
     id,
@@ -66,8 +68,8 @@ function createActivity({ id, inReplyTo, mentionUs = false }) {
     attributedTo: STRANGER,
     content: "<p>nice post</p>",
     published: "2026-09-14T05:21:00Z",
-    to: ["https://www.w3.org/ns/activitystreams#Public"],
-    cc: [OUR_ACTOR],
+    to,
+    cc,
     ...(inReplyTo ? { inReplyTo } : {}),
     ...(mentionUs ? { tag: [{ type: "Mention", href: OUR_ACTOR, name: "@rick@local.example" }] } : {}),
   };
@@ -103,6 +105,18 @@ describe("handleCreate — posts that notify us, from accounts we don't follow",
       await mongo.collections.ap_notifications.findOne({ type: "reply" }),
       "the notification is still created",
     );
+  });
+
+  it("says who a reply was meant for, so it isn't published by mistake", async () => {
+    const id = "https://remote.example/notes/reply-";
+    const followers = [`${STRANGER}/followers`];
+    await handleCreate(createActivity({ id: `${id}2`, inReplyTo: OUR_POST }), collections(), ctx, "rick");
+    await handleCreate(createActivity({ id: `${id}3`, inReplyTo: OUR_POST, to: followers, cc: [] }), collections(), ctx, "rick");
+
+    const visibility = async (objectUrl) =>
+      (await mongo.collections.ap_activities.findOne({ type: "Reply", objectUrl }))?.visibility;
+    assert.equal(await visibility(`${id}2`), "public");
+    assert.equal(await visibility(`${id}3`), "private");
   });
 
   it("a mention of us (not a reply) is stored as an isContext row too", async () => {
